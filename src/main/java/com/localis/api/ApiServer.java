@@ -45,14 +45,15 @@ public final class ApiServer {
     public record Deps(AppConfig config, LlmClient llm, Workspace workspace, DocumentationService docs,
             Predicate<String> moduleAllowed, Supplier<Map<String, Object>> licenseStatus) {}
 
-    record ExplainRequest(String path, String question) {}
+    record ExplainRequest(String path, String question, List<ChatTurn> history) {}
 
-    record DiagnoseRequest(String problem) {}
+    record DiagnoseRequest(String problem, List<ChatTurn> history) {}
 
     record WorkspaceRequest(String path) {}
 
-    /** type: "explain" (path y/o question) o "diagnose" (problem). */
-    record JobRequest(String type, String path, String question, String problem, List<ChatTurn> messages) {}
+    /** type: "explain" (path y/o question), "diagnose" (problem) o "code" (messages). */
+    record JobRequest(String type, String path, String question, String problem, List<ChatTurn> messages,
+            List<ChatTurn> history) {}
 
     record ChatTurn(String role, String content) {}
 
@@ -110,12 +111,13 @@ public final class ApiServer {
             ExplainRequest r = body(ex, ExplainRequest.class);
             boolean wholeFile = r.path() != null && !r.path().isBlank();
             return answer(d.workspace().explain().explain(r.path(), r.question(),
-                    ex.getRequestHeaders().getFirst("Accept-Language")), !wholeFile);
+                    ex.getRequestHeaders().getFirst("Accept-Language"), toHistory(r.history())), !wholeFile);
         });
         route("POST", "/api/diagnose", true, ex -> {
             requireModule("diagnose");
-            return answer(d.workspace().diagnose().diagnose(body(ex, DiagnoseRequest.class).problem(),
-                    ex.getRequestHeaders().getFirst("Accept-Language")), true);
+            DiagnoseRequest r = body(ex, DiagnoseRequest.class);
+            return answer(d.workspace().diagnose().diagnose(r.problem(),
+                    ex.getRequestHeaders().getFirst("Accept-Language"), toHistory(r.history())), true);
         });
         // Analisis largos en segundo plano: con progreso, cancelables y de uno en uno.
         route("POST", "/api/job", true, ex -> {
@@ -397,11 +399,13 @@ public final class ApiServer {
             requireModule("explain");
             var service = d.workspace().explain();
             boolean wholeFile = r.path() != null && !r.path().isBlank();
-            return () -> answerMap(service.explain(r.path(), r.question(), lang), !wholeFile);
+            List<LlmClient.Message> history = toHistory(r.history());
+            return () -> answerMap(service.explain(r.path(), r.question(), lang, history), !wholeFile);
         } else if ("diagnose".equals(r.type())) {
             requireModule("diagnose");
             var service = d.workspace().diagnose();
-            return () -> answerMap(service.diagnose(r.problem(), lang), true);
+            List<LlmClient.Message> history = toHistory(r.history());
+            return () -> answerMap(service.diagnose(r.problem(), lang, history), true);
         } else if ("code".equals(r.type())) {
             requireModule("explain");
             List<LlmClient.Message> history = codeHistory(r.messages());
@@ -418,6 +422,21 @@ public final class ApiServer {
             followed by a short explanation. If a requirement is ambiguous, state your assumption briefly instead of
             asking several questions.
             """;
+
+    private static List<LlmClient.Message> toHistory(List<ChatTurn> turns) {
+        if (turns == null || turns.isEmpty()) {
+            return List.of();
+        }
+        var out = new java.util.ArrayList<LlmClient.Message>(turns.size());
+        for (ChatTurn t : turns) {
+            if (t == null || !("user".equals(t.role()) || "assistant".equals(t.role()))
+                    || t.content() == null || t.content().isBlank()) {
+                throw new IllegalArgumentException("'history' solo admite turnos 'user' y 'assistant' con texto");
+            }
+            out.add(new LlmClient.Message(t.role(), t.content()));
+        }
+        return List.copyOf(out);
+    }
 
     /** Conversacion de la pestana Programar: se recorta por lo mas antiguo para que quepa en el contexto del modelo. */
     private List<LlmClient.Message> codeHistory(List<ChatTurn> turns) {

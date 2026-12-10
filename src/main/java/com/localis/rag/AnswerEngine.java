@@ -37,9 +37,17 @@ public final class AnswerEngine {
     }
 
     public AnswerResult ask(String system, String user, Context ctx, String language) {
+        return ask(system, List.of(), user, ctx, language);
+    }
+
+    public AnswerResult ask(String system, List<Message> history, String user, Context ctx, String language) {
         LlmStats.consumeTruncated();
-        List<Message> messages = new ArrayList<>(List.of(Message.system(withLanguage(system, language)),
-                Message.user(user + "\n\n" + languageReminder(language))));
+        List<Message> messages = new ArrayList<>();
+        messages.add(Message.system(withLanguage(system, language)));
+        if (history != null && !history.isEmpty()) {
+            messages.addAll(history);
+        }
+        messages.add(Message.user(user + "\n\n" + languageReminder(language)));
         String raw = enforceLanguage(llm.chat(messages), messages, language);
         String answer = CitationVerifier.resolveNumbered(raw, ctx.files());
         List<Citation> citations = verifier.verify(answer, ctx.shownRanges());

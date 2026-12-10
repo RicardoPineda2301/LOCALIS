@@ -425,4 +425,56 @@ class PipelineTest {
                     || call.get(call.size() - 1).role().equals("assistant"));
         }
     }
+
+    @Test
+    void explainFollowUpContextualizesSearchAndPassesHistoryToModel() {
+        llm.chatHandler = msgs -> {
+            if (msgs.get(0).content().contains("standalone search query")) {
+                return "InvoiceCalculator calculateInvoiceTotal items zero";
+            }
+            return "Si items es cero, el redondeo falla en [1:" + roundLine + "].";
+        };
+        var explain = new ExplainService(llm, engine, retriever, store, new RepositoryScanner(repo), 8, 16000);
+        var history = List.of(
+                com.localis.llm.LlmClient.Message.user("¿Cómo calcula el total InvoiceCalculator?"),
+                com.localis.llm.LlmClient.Message.assistant("Usa calculateInvoiceTotal para sumar impuestos y redondear."));
+
+        AnswerResult r = explain.explain(null, "¿y qué pasa si items es cero?", null, history);
+
+        assertTrue(r.allCitationsVerified(), r.citations().toString());
+        assertEquals("src/com/acme/billing/InvoiceCalculator.java", r.citations().get(0).path());
+        var answerCall = llm.chatCalls.get(llm.chatCalls.size() - 1);
+        assertEquals(4, answerCall.size(), "system + user previo + assistant previo + pregunta actual con codigo");
+        assertEquals("user", answerCall.get(1).role());
+        assertTrue(answerCall.get(1).content().contains("InvoiceCalculator"));
+        assertEquals("assistant", answerCall.get(2).role());
+        assertTrue(answerCall.get(3).content().contains("¿y qué pasa si items es cero?"));
+    }
+
+    @Test
+    void diagnoseFollowUpContextualizesSearchAndPassesHistoryToModel() {
+        llm.chatHandler = msgs -> {
+            String sys = msgs.get(0).content();
+            if (sys.contains("standalone search query")) {
+                return "InvoiceCalculator calculateInvoiceTotal tax rate";
+            }
+            if (sys.contains("comma-separated")) {
+                return "calculateInvoiceTotal, tax, TAX_RATE";
+            }
+            return "El impuesto se calcula en [src/com/acme/billing/InvoiceCalculator.java:" + roundLine + "].";
+        };
+        var diagnose = new DiagnoseService(llm, engine, retriever, 8, 16000);
+        var history = List.of(
+                com.localis.llm.LlmClient.Message.user("El total de la factura sale mal"),
+                com.localis.llm.LlmClient.Message.assistant("El redondeo en calculateInvoiceTotal pierde precision."));
+
+        AnswerResult r = diagnose.diagnose("¿y también afecta al cálculo del impuesto?", null, history);
+
+        assertTrue(r.allCitationsVerified(), r.citations().toString());
+        var answerCall = llm.chatCalls.get(llm.chatCalls.size() - 1);
+        assertEquals(4, answerCall.size());
+        assertEquals("user", answerCall.get(1).role());
+        assertEquals("assistant", answerCall.get(2).role());
+        assertTrue(answerCall.get(3).content().contains("impuesto"));
+    }
 }

@@ -146,6 +146,7 @@ export default function App() {
           llmReady={!!health?.llm.reachable}
           path={filePath}
           onPathChange={setFilePath}
+          workspacePath={workspace?.path}
         />
       </main>
       {picking && (

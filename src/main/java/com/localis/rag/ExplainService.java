@@ -26,6 +26,8 @@ public final class ExplainService {
             section that has nothing relevant to say.
             Be concise: aim for 150-300 words and never exceed 400. Do NOT paste or retype the code; point to it with
             citations instead. Prefer short bullet points over long paragraphs.
+            If previous conversation turns are present, use them to understand follow-up questions, while still
+            grounding every code claim and citation in the code provided in the latest message.
             """;
 
     private static final int MAX_PARTS = 12;
@@ -55,28 +57,37 @@ public final class ExplainService {
 
     /** acceptLanguage: cabecera del navegador; solo se usa si el idioma de la pregunta no se puede deducir. */
     public AnswerResult explain(String path, String question, String acceptLanguage) {
+        return explain(path, question, acceptLanguage, List.of());
+    }
+
+    /** Variante conversacional: usa turnos previos para reescribir la busqueda y mantener el hilo con el modelo. */
+    public AnswerResult explain(String path, String question, String acceptLanguage, List<Message> history) {
         boolean hasQuestion = question != null && !question.isBlank();
         if ((path == null || path.isBlank()) && !hasQuestion) {
             throw new IllegalArgumentException("Indique 'path' y/o 'question'");
         }
-        String lang = Language.resolve(question, acceptLanguage);
-        return path == null || path.isBlank() ? explainQuestion(question, lang)
-                : explainFile(path, hasQuestion ? question : null, lang);
+        List<Message> trimmed = Conversation.trim(history, Conversation.historyBudget(maxContextChars));
+        int codeBudget = Conversation.codeBudget(maxContextChars, trimmed);
+        String lang = Conversation.resolveLanguage(question, trimmed, acceptLanguage);
+        return path == null || path.isBlank() ? explainQuestion(question, lang, trimmed, codeBudget)
+                : explainFile(path, hasQuestion ? question : null, lang, trimmed, codeBudget);
     }
 
-    private AnswerResult explainQuestion(String question, String lang) {
+    private AnswerResult explainQuestion(String question, String lang, List<Message> history, int codeBudget) {
+        String searchQuery = Conversation.contextualizeQuery(llm, history, question);
         Progress.report("Buscando el codigo relacionado");
-        List<CodeChunk> chunks = retriever.search(question, topK).stream().map(Retriever.Hit::chunk).toList();
+        List<CodeChunk> chunks = retriever.search(searchQuery, topK).stream().map(Retriever.Hit::chunk).toList();
         if (chunks.isEmpty()) {
             return new AnswerResult("No se encontro codigo relevante en el indice. Compruebe que el repositorio "
                     + "esta indexado.", List.of(), List.of(), List.of());
         }
-        Context ctx = Context.fromChunks(chunks, maxContextChars);
+        Context ctx = Context.fromChunks(chunks, codeBudget);
         Progress.report("Consultando al modelo");
-        return engine.ask(SYSTEM, "Question: " + question + "\n\nCode:\n" + ctx.text(), ctx, lang);
+        return engine.ask(SYSTEM, history, "Question: " + question + "\n\nCode:\n" + ctx.text(), ctx, lang);
     }
 
-    private AnswerResult explainFile(String rawPath, String question, String lang) {
+    private AnswerResult explainFile(String rawPath, String question, String lang, List<Message> history,
+            int codeBudget) {
         String path = rawPath.replace('\\', '/').replaceFirst("^\\./", "");
         if (!store.filePaths().contains(path)) {
             throw new NotFoundException("El fichero no esta en el indice: " + path);
@@ -94,16 +105,17 @@ public final class ExplainService {
         String task = question == null ? "Explain what this file does." : "Question about this file: " + question;
         Context whole = Context.fromLines(path, lines, 1, lines.size());
 
-        if (whole.text().length() <= maxContextChars) {
+        if (whole.text().length() <= codeBudget) {
             Progress.report("Consultando al modelo");
-            return engine.ask(SYSTEM, task + "\n\nCode:\n" + whole.text(), whole, lang);
+            return engine.ask(SYSTEM, history, task + "\n\nCode:\n" + whole.text(), whole, lang);
         }
-        return explainLargeFile(path, lines, task, whole, lang);
+        return explainLargeFile(path, lines, task, whole, lang, history, codeBudget);
     }
 
     /** Fichero mas grande que la ventana de contexto: resume por partes y luego combina los resumenes. */
-    private AnswerResult explainLargeFile(String path, List<String> lines, String task, Context whole, String lang) {
-        int budget = Math.max(maxContextChars / 2, 2000);
+    private AnswerResult explainLargeFile(String path, List<String> lines, String task, Context whole, String lang,
+            List<Message> history, int codeBudget) {
+        int budget = Math.max(codeBudget / 2, 2000);
         int estimated = Math.min(MAX_PARTS, Math.max(2, (int) Math.ceil(whole.text().length() / (double) budget)));
         List<String> summaries = new ArrayList<>();
         int from = 1;
@@ -131,7 +143,7 @@ public final class ExplainService {
         Progress.checkCancelled();
         Progress.report("Combinando los resumenes en una explicacion");
         Context combined = new Context(String.join("\n\n", summaries), whole.shownRanges(), whole.sources());
-        AnswerResult result = engine.ask(SYSTEM, task + "\n\nThe file was too large to read at once. Below are "
+        AnswerResult result = engine.ask(SYSTEM, history, task + "\n\nThe file was too large to read at once. Below are "
                 + "summaries of consecutive parts; combine them into one coherent explanation of at most 350 words, "
                 + "without repeating the same point per part.\n\n"
                 + combined.text(), combined, lang);

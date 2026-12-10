@@ -106,8 +106,8 @@ export type JobSnapshot = {
 
 export type ChatTurn = { role: 'user' | 'assistant'; content: string }
 export type JobRequest =
-  | { type: 'explain'; path?: string; question?: string }
-  | { type: 'diagnose'; problem: string }
+  | { type: 'explain'; path?: string; question?: string; history?: ChatTurn[] }
+  | { type: 'diagnose'; problem: string; history?: ChatTurn[] }
   | { type: 'code'; messages: ChatTurn[] }
 
 export type AutoDocRequest = { projectName?: string; author?: string; team?: string; templates?: string[] }
@@ -160,9 +160,15 @@ export const api = {
   tree: (path: string) => request<TreeEntry[]>('GET', `/api/repo/tree?path=${encodeURIComponent(path)}`),
   indexStatus: () => request<IndexStatus>('GET', '/api/index/status'),
   startIndex: () => request<IndexStatus>('POST', '/api/index'),
-  explain: (question: string, path: string, signal?: AbortSignal) =>
-    request<Answer>('POST', '/api/explain', { question: question || undefined, path: path || undefined }, signal),
-  diagnose: (problem: string, signal?: AbortSignal) => request<Answer>('POST', '/api/diagnose', { problem }, signal),
+  explain: (question: string, path: string, signal?: AbortSignal, history?: ChatTurn[]) =>
+    request<Answer>(
+      'POST',
+      '/api/explain',
+      { question: question || undefined, path: path || undefined, history: history?.length ? history : undefined },
+      signal,
+    ),
+  diagnose: (problem: string, signal?: AbortSignal, history?: ChatTurn[]) =>
+    request<Answer>('POST', '/api/diagnose', { problem, history: history?.length ? history : undefined }, signal),
   docTemplates: () => request<string[]>('GET', '/api/docs/templates'),
   startAutoDoc: (req: AutoDocRequest) => request<AutoDocStatus>('POST', '/api/docs/generate-auto', req),
   autoDocStatus: () => request<AutoDocStatus>('GET', '/api/docs/generate-auto/status'),

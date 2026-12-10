@@ -11,8 +11,8 @@ type Msg =
   | { role: 'error'; text: string }
 
 const EMPTY: Record<Mode, string> = {
-  explain: 'Pregunte cómo funciona algo del código o indique un fichero para que se lo explique.',
-  diagnose: 'Pegue un error o stack trace y LOCALIS buscará la causa probable en el código indexado.',
+  explain: 'Pregunte cómo funciona algo del código o indique un fichero para que se lo explique. Puede hacer preguntas de seguimiento en la misma conversación hasta que pulse "Nueva conversación".',
+  diagnose: 'Pegue un error o stack trace y LOCALIS buscará la causa probable en el código indexado. Puede hacer preguntas de seguimiento hasta que pulse "Nueva conversación".',
   code: 'Pida código nuevo, algoritmos, funciones o ayuda para programar. Aquí el modelo responde directamente, sin limitarse al repositorio indexado. La conversación se recuerda hasta que pulse "Nueva conversación".',
 }
 const PLACEHOLDER: Record<Mode, string> = {
@@ -27,9 +27,27 @@ type Props = {
   llmReady: boolean
   path: string
   onPathChange: (p: string) => void
+  workspacePath?: string | null
 }
 
-export function Chat({ onError, indexedFiles, llmReady, path, onPathChange }: Props) {
+function toHistory(msgs: Msg[]): ChatTurn[] {
+  return msgs.flatMap((m): ChatTurn[] => {
+    if (m.role === 'user') {
+      const content = m.path
+        ? m.text
+          ? `[Fichero: ${m.path}]\n${m.text}`
+          : `[Fichero: ${m.path}] Explica este fichero.`
+        : m.text
+      return content ? [{ role: 'user', content }] : []
+    }
+    if (m.role === 'assistant') {
+      return m.answer.answer ? [{ role: 'assistant', content: m.answer.answer }] : []
+    }
+    return []
+  })
+}
+
+export function Chat({ onError, indexedFiles, llmReady, path, onPathChange, workspacePath }: Props) {
   const [mode, setMode] = useState<Mode>('explain')
   const [text, setText] = useState('')
   const [all, setAll] = useState<Record<Mode, Msg[]>>({ explain: [], diagnose: [], code: [] })
@@ -37,8 +55,16 @@ export function Chat({ onError, indexedFiles, llmReady, path, onPathChange }: Pr
   const [snap, setSnap] = useState<JobSnapshot | null>(null)
   const abort = useRef<AbortController | null>(null)
   const end = useRef<HTMLDivElement>(null)
+  const prevWorkspace = useRef<string | null | undefined>(workspacePath)
   const msgs = all[mode]
   const add = (m: Mode, msg: Msg) => setAll((a) => ({ ...a, [m]: [...a[m], msg] }))
+
+  useEffect(() => {
+    if (prevWorkspace.current && workspacePath && prevWorkspace.current !== workspacePath) {
+      setAll((a) => ({ ...a, explain: [], diagnose: [] }))
+    }
+    prevWorkspace.current = workspacePath
+  }, [workspacePath])
 
   useEffect(() => {
     end.current?.scrollIntoView({ behavior: 'smooth' })
@@ -64,10 +90,8 @@ export function Chat({ onError, indexedFiles, llmReady, path, onPathChange }: Pr
     const ctl = new AbortController()
     abort.current = ctl
     const sentMode = mode
-    // Programar es una conversación: se envía el historial para que el modelo recuerde lo anterior
-    const history: ChatTurn[] = all.code.flatMap((m): ChatTurn[] =>
-      m.role === 'user' ? [{ role: 'user', content: m.text }] : m.role === 'assistant' ? [{ role: 'assistant', content: m.answer.answer }] : [],
-    )
+    // Se envía el historial de la pestaña activa para que el modelo entienda preguntas de seguimiento
+    const history: ChatTurn[] = toHistory(all[sentMode])
     add(sentMode, { role: 'user', mode: sentMode, text: q, path: sentMode === 'explain' ? path.trim() : undefined })
     setText('')
     setSnap(null)
@@ -75,9 +99,18 @@ export function Chat({ onError, indexedFiles, llmReady, path, onPathChange }: Pr
     try {
       const answer = await api.runJob(
         sentMode === 'explain'
-          ? { type: 'explain', path: path.trim() || undefined, question: q || undefined }
+          ? {
+              type: 'explain',
+              path: path.trim() || undefined,
+              question: q || undefined,
+              history: history.length > 0 ? history : undefined,
+            }
           : sentMode === 'diagnose'
-            ? { type: 'diagnose', problem: q }
+            ? {
+                type: 'diagnose',
+                problem: q,
+                history: history.length > 0 ? history : undefined,
+              }
             : { type: 'code', messages: [...history, { role: 'user', content: q }] },
         setSnap,
         ctl.signal,
@@ -161,8 +194,8 @@ export function Chat({ onError, indexedFiles, llmReady, path, onPathChange }: Pr
           }}
         />
         <div className="composer-actions">
-          {mode === 'code' && msgs.length > 0 && (
-            <button type="button" className="secondary" disabled={busy} onClick={() => setAll((a) => ({ ...a, code: [] }))}>
+          {msgs.length > 0 && (
+            <button type="button" className="secondary" disabled={busy} onClick={() => setAll((a) => ({ ...a, [mode]: [] }))}>
               Nueva conversación
             </button>
           )}

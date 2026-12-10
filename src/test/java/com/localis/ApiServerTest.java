@@ -173,6 +173,36 @@ class ApiServerTest {
     }
 
     @Test
+    void jobExplainAcceptsHistoryAndRejectsMalformedHistory() throws Exception {
+        indexAndWait();
+        llm.chatHandler = m -> m.get(0).content().contains("standalone search query")
+                ? "InvoiceCalculator calculateInvoiceTotal"
+                : "En seguimiento: [1:15]";
+        String body = """
+                {
+                  "type": "explain",
+                  "question": "¿y qué pasa después?",
+                  "history": [
+                    {"role": "user", "content": "¿Qué hace InvoiceCalculator?"},
+                    {"role": "assistant", "content": "Calcula el total de la factura."}
+                  ]
+                }
+                """;
+        var start = call("POST", "/api/job", body, null);
+        assertEquals(202, start.statusCode(), new String(start.body()));
+        JsonNode done = awaitJob(json(start).get("id").asText());
+        assertEquals("DONE", done.get("state").asText());
+        var lastCall = llm.chatCalls.get(llm.chatCalls.size() - 1);
+        assertEquals(4, lastCall.size());
+        assertEquals("user", lastCall.get(1).role());
+        assertEquals("assistant", lastCall.get(2).role());
+
+        assertEquals(400, call("POST", "/api/job",
+                "{\"type\":\"explain\",\"question\":\"hola\",\"history\":[{\"role\":\"system\",\"content\":\"x\"}]}",
+                null).statusCode());
+    }
+
+    @Test
     void oneJobAtATimeAndCancellingAbortsTheModelCallInsteadOfQueueingBehindIt() throws Exception {
         indexAndWait();
         java.util.concurrent.CountDownLatch inModel = new java.util.concurrent.CountDownLatch(1);
